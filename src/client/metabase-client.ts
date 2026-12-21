@@ -84,8 +84,14 @@ export class MetabaseClient {
         }
 
         request._retriedAfterLogin = true;
-        this.logInfo("Metabase session was rejected, logging in again...");
-        this.clearSession();
+        // Another request may already have logged in again, or the request
+        // went out before the session header was set. Only drop the session
+        // if the rejected token is still the current one.
+        const rejectedToken = request.headers?.["X-Metabase-Session"];
+        if (rejectedToken && rejectedToken === this.sessionToken) {
+          this.logInfo("Metabase session was rejected, logging in again...");
+          this.clearSession();
+        }
         const token = await this.getSessionToken();
         request.headers["X-Metabase-Session"] = token;
         return this.axiosInstance.request(request);
