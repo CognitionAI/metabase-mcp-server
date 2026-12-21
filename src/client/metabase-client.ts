@@ -64,6 +64,40 @@ export class MetabaseClient {
       }
     );
 
+    // Metabase sessions expire (MAX_SESSION_AGE, 14 days by default) or can be
+    // logged out from elsewhere. When a username/password session is rejected,
+    // log in again once and retry the request instead of failing every call
+    // until the server is restarted.
+    this.axiosInstance.interceptors.response.use(
+      (response) => response,
+      async (error) => {
+        const request = error.config;
+        if (
+          error.response?.status !== 401 ||
+          this.config.apiKey ||
+          !request ||
+          request.url === "/api/session" ||
+          request._retriedAfterLogin
+        ) {
+          return Promise.reject(error);
+        }
+
+        request._retriedAfterLogin = true;
+        this.logInfo("Metabase session was rejected, logging in again...");
+        this.clearSession();
+        const token = await this.getSessionToken();
+        request.headers["X-Metabase-Session"] = token;
+        return this.axiosInstance.request(request);
+      }
+    );
+  }
+
+  /**
+   * Forget the current session so the next request logs in again
+   */
+  private clearSession() {
+    this.sessionToken = null;
+    delete this.axiosInstance.defaults.headers.common["X-Metabase-Session"];
   }
 
   private logInfo(message: string, data?: unknown) {
