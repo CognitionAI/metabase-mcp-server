@@ -19,6 +19,7 @@ import {
 export class MetabaseClient {
   private axiosInstance: AxiosInstance;
   private sessionToken: string | null = null;
+  private pendingLogin: Promise<string> | null = null;
   private config: MetabaseConfig;
 
   constructor(config: MetabaseConfig) {
@@ -132,6 +133,17 @@ export class MetabaseClient {
       return this.sessionToken;
     }
 
+    // Requests that arrive while a login is running wait for it instead of
+    // each starting their own login.
+    if (!this.pendingLogin) {
+      this.pendingLogin = this.login().finally(() => {
+        this.pendingLogin = null;
+      });
+    }
+    return this.pendingLogin;
+  }
+
+  private async login(): Promise<string> {
     this.logInfo("Authenticating with Metabase using username/password...");
     try {
       const response = await this.axiosInstance.post("/api/session", {
