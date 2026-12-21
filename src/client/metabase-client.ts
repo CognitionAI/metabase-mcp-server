@@ -19,6 +19,7 @@ import {
 export class MetabaseClient {
   private axiosInstance: AxiosInstance;
   private sessionToken: string | null = null;
+  private pendingLogin: Promise<string> | null = null;
   private config: MetabaseConfig;
 
   constructor(config: MetabaseConfig) {
@@ -64,6 +65,46 @@ export class MetabaseClient {
       }
     );
 
+    // Metabase sessions expire (MAX_SESSION_AGE, 14 days by default) or can be
+    // logged out from elsewhere. When a username/password session is rejected,
+    // log in again once and retry the request instead of failing every call
+    // until the server is restarted.
+    this.axiosInstance.interceptors.response.use(
+      (response) => response,
+      async (error) => {
+        const request = error.config;
+        if (
+          error.response?.status !== 401 ||
+          this.config.apiKey ||
+          !request ||
+          request.url === "/api/session" ||
+          request._retriedAfterLogin
+        ) {
+          return Promise.reject(error);
+        }
+
+        request._retriedAfterLogin = true;
+        // Another request may already have logged in again, or the request
+        // went out before the session header was set. Only drop the session
+        // if the rejected token is still the current one.
+        const rejectedToken = request.headers?.["X-Metabase-Session"];
+        if (rejectedToken && rejectedToken === this.sessionToken) {
+          this.logInfo("Metabase session was rejected, logging in again...");
+          this.clearSession();
+        }
+        const token = await this.getSessionToken();
+        request.headers["X-Metabase-Session"] = token;
+        return this.axiosInstance.request(request);
+      }
+    );
+  }
+
+  /**
+   * Forget the current session so the next request logs in again
+   */
+  private clearSession() {
+    this.sessionToken = null;
+    delete this.axiosInstance.defaults.headers.common["X-Metabase-Session"];
   }
 
   private logInfo(message: string, data?: unknown) {
@@ -98,6 +139,17 @@ export class MetabaseClient {
       return this.sessionToken;
     }
 
+    // Requests that arrive while a login is running wait for it instead of
+    // each starting their own login.
+    if (!this.pendingLogin) {
+      this.pendingLogin = this.login().finally(() => {
+        this.pendingLogin = null;
+      });
+    }
+    return this.pendingLogin;
+  }
+
+  private async login(): Promise<string> {
     this.logInfo("Authenticating with Metabase using username/password...");
     try {
       const response = await this.axiosInstance.post("/api/session", {
